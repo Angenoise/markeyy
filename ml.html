@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>1v1 Hero Duel - Web Edition</title>
+    <style>
+        :root { --p1-color: #3498db; --p2-color: #e74c3c; --bg-dark: #1a1a1a; }
+        body { margin: 0; background: #000; color: white; font-family: 'Segoe UI', sans-serif; overflow: hidden; }
+        
+        /* Game Layout */
+        #game-container { display: flex; height: 100vh; flex-direction: column; }
+        
+        /* Battle Arena */
+        #arena { flex: 1; display: flex; justify-content: space-around; align-items: center; background: linear-gradient(to bottom, #2c3e50, #000); position: relative; }
+        .hero-visual { text-align: center; transition: all 0.2s; }
+        .hero-sprite { width: 120px; height: 120px; border-radius: 15px; margin-bottom: 10px; border: 4px solid white; display: flex; align-items: center; justify-content: center; font-size: 40px; }
+        .hp-bar-container { width: 150px; height: 15px; background: #555; border-radius: 10px; overflow: hidden; }
+        .hp-fill { height: 100%; width: 100%; transition: width 0.3s; }
+        
+        /* UI Overlays */
+        .controls { display: flex; justify-content: space-between; padding: 20px; background: #222; border-top: 2px solid #444; height: 250px; }
+        .inventory-side { width: 30%; border-right: 1px solid #444; overflow-y: auto; }
+        .skills-side { width: 60%; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        
+        .btn { padding: 10px; border: none; border-radius: 5px; cursor: pointer; color: white; font-weight: bold; }
+        .skill-btn { background: #444; position: relative; height: 60px; }
+        .skill-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        .cooldown-overlay { position: absolute; top:0; left:0; height: 100%; background: rgba(0,0,0,0.6); width: 0%; }
+        
+        .item-card { display: inline-block; width: 80px; font-size: 10px; margin: 5px; background: #333; padding: 5px; cursor: pointer; }
+        .stats-display { font-size: 12px; color: #aaa; margin-bottom: 10px; }
+        
+        #log { position: absolute; bottom: 270px; width: 100%; text-align: center; color: yellow; pointer-events: none; }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <div id="arena">
+        <div class="hero-visual" id="p1-visual">
+            <div class="stats-display" id="p1-stats">Level 1 | Gold: 0</div>
+            <div class="hero-sprite" style="border-color: var(--p1-color)">🛡️</div>
+            <div class="hp-bar-container"><div id="p1-hp" class="hp-fill" style="background: #2ecc71;"></div></div>
+            <p>Player 1 (Tank)</p>
+        </div>
+
+        <div id="log">Battle Start!</div>
+
+        <div class="hero-visual" id="p2-visual">
+            <div class="stats-display" id="p2-stats">Level 1 | Gold: 0</div>
+            <div class="hero-sprite" style="border-color: var(--p2-color)">🪄</div>
+            <div class="hp-bar-container"><div id="p2-hp" class="hp-fill" style="background: #2ecc71;"></div></div>
+            <p>Player 2 (Mage)</p>
+        </div>
+    </div>
+
+    <div class="controls">
+        <div class="inventory-side" id="inventory">
+            <h4>Shop (Items)</h4>
+            <div id="item-list"></div>
+        </div>
+        
+        <div class="skills-side">
+            <div id="skill-list" style="display: contents;"></div>
+            <div id="upgrade-list" style="display: contents;"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+/** * GAME DATA & LOGIC
+ */
+const ITEMS = [
+    { name: "Iron Sword", cost: 250, atk: 15 },
+    { name: "Magic Wand", cost: 250, mag: 15 },
+    { name: "Chainmail", cost: 200, def: 10 },
+    { name: "Vitality Gem", cost: 300, hp: 100 },
+    { name: "Haste Boots", cost: 400, cdr: 0.1 }
+];
+
+const HERO_ARCHETYPES = {
+    WARRIOR: { hp: 600, atk: 50, mag: 0, def: 20, scaling: "LATE" }, // Grows stronger per level
+    ASSASSIN: { hp: 400, atk: 70, mag: 0, def: 5, scaling: "EARLY" } // High base, low growth
+};
+
+let p1 = {
+    id: 1, name: "Tanker", hp: 800, maxHp: 800, atk: 40, mag: 10, def: 30, 
+    gold: 0, exp: 0, level: 1, respawning: false,
+    skills: [
+        { name: "Bash", dmg: 40, cd: 4, currentCd: 0, type: "phys" },
+        { name: "Shield Up", dmg: 0, cd: 8, currentCd: 0, type: "buff" },
+        { name: "Execute", dmg: 100, cd: 15, currentCd: 0, type: "phys" }
+    ]
+};
+
+let p2 = {
+    id: 2, name: "Mage", hp: 500, maxHp: 500, atk: 10, mag: 60, def: 10, 
+    gold: 0, exp: 0, level: 1, respawning: false,
+    skills: [
+        { name: "Fireball", dmg: 60, cd: 3, currentCd: 0, type: "mag" },
+        { name: "Frost Nova", dmg: 40, cd: 6, currentCd: 0, type: "mag" },
+        { name: "Meteor", dmg: 150, cd: 20, currentCd: 0, type: "mag" }
+    ]
+};
+
+let currentPlayer = p1;
+let opponent = p2;
+
+// --- Core Loop ---
+setInterval(() => {
+    // Passive Income & Exp
+    [p1, p2].forEach(p => {
+        if (!p.respawning) {
+            p.gold += 10;
+            p.exp += 5;
+            if (p.exp >= p.level * 100) levelUp(p);
+        }
+        // Cooldown Reduction
+        p.skills.forEach(s => { if (s.currentCd > 0) s.currentCd -= 0.1; });
+    });
+    updateUI();
+}, 100);
+
+function levelUp(p) {
+    p.level++;
+    p.exp = 0;
+    p.maxHp += 50;
+    p.hp = p.maxHp;
+    p.atk += (p.id === 1) ? 5 : 15; // Hero dynamics: different growth
+    logMsg(`Player ${p.id} Leveled Up to ${p.level}!`);
+}
+
+function useSkill(skillIndex) {
+    const skill = currentPlayer.skills[skillIndex];
+    if (skill.currentCd > 0 || currentPlayer.respawning) return;
+
+    // Calculate Damage
+    let damage = skill.dmg + (skill.type === "phys" ? currentPlayer.atk : currentPlayer.mag);
+    let finalDmg = Math.max(5, damage - opponent.def);
+    
+    opponent.hp -= finalDmg;
+    skill.currentCd = skill.cd;
+    
+    logMsg(`P${currentPlayer.id} used ${skill.name} for ${finalDmg} dmg!`);
+    
+    if (opponent.hp <= 0) die(opponent);
+}
+
+function die(victim) {
+    victim.hp = 0;
+    victim.respawning = true;
+    logMsg(`P${victim.id} Slain! Respawning in 5s...`);
+    setTimeout(() => {
+        victim.hp = victim.maxHp;
+        victim.respawning = false;
+        logMsg(`P${victim.id} has returned!`);
+    }, 5000);
+}
+
+function buyItem(item) {
+    if (currentPlayer.gold >= item.cost) {
+        currentPlayer.gold -= item.cost;
+        if (item.atk) currentPlayer.atk += item.atk;
+        if (item.mag) currentPlayer.mag += item.mag;
+        if (item.def) currentPlayer.def += item.def;
+        if (item.hp) { currentPlayer.maxHp += item.hp; currentPlayer.hp += item.hp; }
+        logMsg(`Bought ${item.name}!`);
+    }
+}
+
+// --- UI Rendering ---
+function updateUI() {
+    // HP Bars
+    document.getElementById('p1-hp').style.width = (p1.hp / p1.maxHp * 100) + "%";
+    document.getElementById('p2-hp').style.width = (p2.hp / p2.maxHp * 100) + "%";
+    
+    // Stats
+    document.getElementById('p1-stats').innerText = `Lv.${p1.level} | Gold: ${p1.gold} | ATK: ${p1.atk}`;
+    document.getElementById('p2-stats').innerText = `Lv.${p2.level} | Gold: ${p2.gold} | MAG: ${p2.mag}`;
+
+    // Render Skills for Current Player
+    const skillContainer = document.getElementById('skill-list');
+    skillContainer.innerHTML = '';
+    currentPlayer.skills.forEach((s, i) => {
+        const btn = document.createElement('button');
+        btn.className = 'btn skill-btn';
+        btn.disabled = s.currentCd > 0 || currentPlayer.respawning;
+        btn.innerHTML = `${s.name}<br>${Math.ceil(s.currentCd)}s`;
+        btn.onclick = () => useSkill(i);
+        
+        const overlay = document.createElement('div');
+        overlay.className = 'cooldown-overlay';
+        overlay.style.width = (s.currentCd / s.cd * 100) + "%";
+        btn.appendChild(overlay);
+        
+        skillContainer.appendChild(btn);
+    });
+}
+
+function initItems() {
+    const list = document.getElementById('item-list');
+    ITEMS.forEach(item => {
+        const div = document.createElement('div');
+        div.className = 'item-card';
+        div.innerHTML = `<b>${item.name}</b><br>$${item.cost}`;
+        div.onclick = () => buyItem(item);
+        list.appendChild(div);
+    });
+}
+
+function logMsg(m) {
+    document.getElementById('log').innerText = m;
+}
+
+// Set up Shop
+initItems();
+
+// Switch Player logic for testing on one screen
+window.addEventListener('keydown', (e) => {
+    if(e.key === 'Tab') {
+        e.preventDefault();
+        [currentPlayer, opponent] = [opponent, currentPlayer];
+        logMsg(`Controlling Player ${currentPlayer.id}`);
+    }
+});
+</script>
+</body>
+</html>
